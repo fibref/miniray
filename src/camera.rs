@@ -1,4 +1,5 @@
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::scope;
 
 use crate::hittable::{BVHNode, Dummy, Hittable};
@@ -8,7 +9,7 @@ use crate::texture::Texture;
 
 use dyn_clone::clone_box;
 use fastrand::Rng;
-use glam::{ Vec3, DVec3 };
+use glam::{ DVec3, Vec3, Vec3A };
 use pbr::ProgressBar;
 
 pub struct Camera {
@@ -98,24 +99,22 @@ impl Camera {
         let thread_count = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(16);
-        let lines = Mutex::new(data.lines_mut().enumerate());
+        let mut lines: Vec<&mut [Vec3A]> = data.lines_mut().collect();
+        let ptr_base = lines.as_mut_ptr() as usize;
+        let next = AtomicUsize::new(0);
 
         scope(|s| {
             for _ in 0..thread_count {
                 let mut rng = rng.fork();
                 let world_bvh = &world_bvh;
                 let pb = &pb;
-                let lines = &lines;
+                let next = &next;
                 s.spawn(move || {
                     loop {
-                        let (v, line) = {
-                            let mut lock = lines.lock().unwrap();
-                            // pull next line
-                            match lock.next() {
-                                Some(item) => item,
-                                None => break,
-                            }
-                        };
+                        let v = next.fetch_add(1, Ordering::SeqCst);
+                        if v >= self.height as usize {
+                            break;
+                        }
 
                         let mut view_ray = Ray {
                             origin: self.pos,
@@ -139,6 +138,7 @@ impl Camera {
                                 );
                             }
                             color /= self.sample_per_pixel as f32;
+                            let line = unsafe { &mut **(ptr_base as *mut &mut [Vec3A]).add(v) };
                             line[u as usize] = color.into();
 
                             view_ray.dir += delta_u;
@@ -151,7 +151,7 @@ impl Camera {
         });
         
         pb.into_inner().unwrap().finish();
-        drop(lines);
+        //drop(lines);
         data
     }
 }
